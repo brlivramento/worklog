@@ -142,14 +142,16 @@ function normalize(raw) {
   }
 
   for (const t of d.tasks) {
-    t.datetime = t.datetime || (t.date ? t.date + "T09:00" : now());
+    t.datetime = t.datetime ?? (t.date ? t.date + "T09:00" : now());
     t.description = t.description ?? t.notes ?? "";
     t.kind = t.kind || "Chore";
     t.module = t.module || "";
     if (typeof t.group === "string") t.group = t.group.trim();
     else delete t.group;
     t.branches = Array.isArray(t.branches) ? t.branches : [];
+    t.pullRequests = Array.isArray(t.pullRequests) ? t.pullRequests.filter(pullRequestLabel) : [];
     if (!Object.hasOwn(taskColors, t.color)) delete t.color;
+    if (!t.group || !Object.hasOwn(taskColors, t.groupColor)) delete t.groupColor;
   }
 
   for (const a of d.activity) {
@@ -419,7 +421,7 @@ function overview() {
 
 function workOnDate(date, start, end) {
   const midnight = date + "T00:00";
-  return start.startsWith(date) || (start < midnight && end > midnight);
+  return !!start && (start.startsWith(date) || (start < midnight && end > midnight));
 }
 
 function tasksOnDate(date) {
@@ -601,30 +603,59 @@ function tasks() {
   drawBoard();
 }
 
-function taskColorButtons(color) {
+function taskColorButtons(color, group = false) {
   return Object.entries(taskColors)
-    .map(([value, label]) => `<button type="button" class="task-color-dot" data-task-color="${value}" aria-pressed="${color === value}" aria-label="${label} task marker" title="${label} task marker"></button>`)
+    .map(([value, label]) => `<button type="button" class="task-color-dot" data-task-color="${value}" aria-pressed="${color === value}" aria-label="${label} ${group ? "group" : "task"} marker" title="${label} ${group ? "group" : "task"} marker"></button>`)
     .join("");
+}
+
+function pullRequestLabel(url) {
+  const match = typeof url === "string" &&
+    url.match(/^https:\/\/github\.com\/[\w.-]+\/([\w.-]+)\/pull\/(\d+)\/?$/i);
+  return match ? `${match[1]} #${match[2]}` : "";
+}
+
+const taskDescriptionSections = ["Problema", "Cenário", "Esperado", "Solução"];
+
+function taskDescriptionFields(description = "") {
+  const sections = description.split(/^\*\*(Problema|Cenário|Esperado|Solução):\*\*\s*$/m);
+  const values = { Problema: sections[0].trim() };
+  for (let i = 1; i < sections.length; i += 2) {
+    values[sections[i]] = sections[i + 1].trim();
+  }
+  return `<fieldset class="field wide"><legend>Description</legend>
+    ${taskDescriptionSections.map((section, index) => `<label class="field">
+      <strong>${section}:</strong>
+      <textarea name="descriptionSection${index}" rows="2">${esc(values[section] || "")}</textarea>
+    </label>`).join("")}
+  </fieldset>`;
 }
 
 function taskCard(task, stacked = false) {
   const title = esc(task.module ? `${task.module} · ${task.title}` : task.title);
   const edit = `<button class="btn" data-edit="task:${esc(task.id)}" aria-label="Edit ${esc(task.title)}">Edit</button>`;
   const tags = `<div>${kindTag(task.kind)}<span class="tag">${esc(project(task.project)?.code)}</span></div>`;
-  const metadata = `<div class="description clamp">${esc(task.description)}</div>
+  const description = esc(task.description).replace(
+    /^\*\*(Problema|Cenário|Esperado|Solução):\*\*$/gm,
+    "<strong>$1:</strong>",
+  );
+  const metadata = `<div class="description clamp">${description}</div>
     <div class="muted">${esc(task.datetime.replace("T", " "))}</div>
     <div>${task.branches.map((branch) => `<span class="tag mono">${esc(branch)}</span>`).join("")}</div>`;
+  const pullRequests = task.pullRequests.length ? `<div class="task-pr-links">${task.pullRequests.map((url) =>
+    `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(pullRequestLabel(url))}</a>`
+  ).join("")}</div>` : "";
   const footer = `<div class="taskfooter"><span class="muted">${esc(projectName(task.project))}</span>
     <div class="task-actions">${taskColorButtons(task.color)}${stacked ? "" : edit}</div></div>`;
   return `<div class="task${stacked ? " task-stacked" : ""}" draggable="true" data-task="${esc(task.id)}" data-color="${esc(task.color || "")}">
     ${stacked
       ? `<div class="task-stack-card-title"><strong>${title}</strong>${edit}</div>
-         <details class="task-stack-details"><summary>Details</summary>${tags}${metadata}${footer}</details>`
-      : `${tags}<strong>${title}</strong>${metadata}${footer}`}
+         <details class="task-stack-details"><summary>Details</summary>${tags}${metadata}${pullRequests}${footer}</details>`
+      : `${tags}<strong>${title}</strong>${metadata}${pullRequests}${footer}`}
   </div>`;
 }
 
-function taskStacks(tasks, status) {
+function taskBlocks(tasks) {
   const items = new Map();
   for (const task of tasks) {
     const name = task.group || "";
@@ -632,14 +663,108 @@ function taskStacks(tasks, status) {
     if (!items.has(key)) items.set(key, { name, tasks: [] });
     items.get(key).tasks.push(task);
   }
-  return [...items].map(([key, { name, tasks }]) => {
+  return [...items.values()];
+}
+
+function taskGroupColor(name) {
+  return name && data.tasks.find((task) => task.group?.toLowerCase() === name.toLowerCase() && task.groupColor)?.groupColor;
+}
+
+function taskStacks(tasks, status) {
+  return taskBlocks(tasks).map(({ name, tasks }) => {
     if (!name) return taskCard(tasks[0]);
-    const stackKey = JSON.stringify([status, key]);
-    return `<details class="task-stack" data-stack="${esc(stackKey)}"${collapsedTaskStacks.has(stackKey) ? "" : " open"}>
+    const stackKey = JSON.stringify([status, name.toLowerCase()]);
+    const color = taskGroupColor(name);
+    return `<details class="task-stack" data-stack="${esc(stackKey)}" data-color="${esc(color || "")}"${collapsedTaskStacks.has(stackKey) ? "" : " open"}>
         <summary class="task-stack-header" draggable="true"><strong>${esc(name)}</strong><span class="tag">${tasks.length}</span></summary>
+        <div class="task-stack-colors" aria-label="Group color">${taskColorButtons(color, true)}</div>
         ${tasks.map((task) => taskCard(task, true)).join("")}
       </details>`;
   }).join("");
+}
+
+function tasksInStack(key) {
+  return data.tasks.filter((task) => task.group &&
+    JSON.stringify([task.status, task.group.toLowerCase()]) === key);
+}
+
+function boardDropTarget(event, lane, movingStack) {
+  const stack = event.target.closest(".task-stack");
+  const card = event.target.closest("[data-task]");
+  const block = stack || card;
+  if (!block) {
+    const next = [...lane.children].find((child) =>
+      child.matches(".task-stack, [data-task]") && event.clientY < child.getBoundingClientRect().top);
+    if (!next) return { element: lane, position: "end" };
+    return { element: next, position: "before", task: next.dataset.task, stack: next.dataset.stack };
+  }
+
+  const rect = block.getBoundingClientRect();
+  const y = event.clientY - rect.top;
+  const edge = Math.min(12, rect.height / 4);
+  if (!movingStack && stack && y >= edge && y <= rect.height - edge) {
+    if (!card) return { element: stack, position: "inside", stack: stack.dataset.stack };
+    const cardRect = card.getBoundingClientRect();
+    return {
+      element: card,
+      position: event.clientY < cardRect.top + cardRect.height / 2 ? "before" : "after",
+      task: card.dataset.task,
+      stack: stack.dataset.stack,
+    };
+  }
+  return {
+    element: block,
+    position: y < rect.height / 2 ? "before" : "after",
+    task: stack ? undefined : card.dataset.task,
+    stack: stack?.dataset.stack,
+  };
+}
+
+function moveBoardTasks(tasks, moving, status, target, movingStack) {
+  if (target.task && moving.some((task) => task.id === target.task)) return false;
+  const targetStack = target.stack ? tasksInStack(target.stack) : [];
+  if (movingStack && targetStack.some((task) => moving.includes(task))) return false;
+  if (target.position === "inside" && targetStack.length === 1 && targetStack[0] === moving[0]) return false;
+
+  const movingSet = new Set(moving);
+  const remaining = tasks.filter((task) => !movingSet.has(task));
+  const blocks = taskBlocks(remaining.filter((task) => task.status === status));
+  const inside = !movingStack && targetStack.length && (target.task || target.position === "inside");
+  const name = movingStack ? moving[0].group : inside ? targetStack[0].group : "";
+  const color = taskGroupColor(name);
+
+  let blockIndex = blocks.findIndex((block) =>
+    target.stack
+      ? block.name?.toLowerCase() === targetStack[0]?.group.toLowerCase()
+      : block.tasks.some((task) => task.id === target.task),
+  );
+  for (const task of moving) {
+    task.status = status;
+    task.group = name;
+    if (color) task.groupColor = color;
+    else delete task.groupColor;
+  }
+
+  if (inside && blockIndex >= 0) {
+    const siblings = blocks[blockIndex].tasks;
+    const index = siblings.findIndex((task) => task.id === target.task);
+    siblings.splice(index < 0 ? siblings.length : index + (target.position === "after" ? 1 : 0), 0, ...moving);
+  } else {
+    if (movingStack) {
+      const duplicate = blocks.findIndex((block) => block.name?.toLowerCase() === name.toLowerCase());
+      if (duplicate >= 0) {
+        moving = [...blocks[duplicate].tasks, ...moving];
+        blocks.splice(duplicate, 1);
+        if (duplicate < blockIndex) blockIndex--;
+      }
+    }
+    const position = blockIndex < 0 ? blocks.length : blockIndex + (target.position === "after" ? 1 : 0);
+    blocks.splice(position, 0, { name, tasks: moving });
+  }
+
+  tasks.splice(0, tasks.length, ...remaining.filter((task) => task.status !== status),
+    ...blocks.flatMap((block) => block.tasks));
+  return true;
 }
 
 function drawBoard() {
@@ -652,7 +777,7 @@ function drawBoard() {
           (!taskProjects.size || taskProjects.has(t.project)) &&
           (!taskKinds.size || taskKinds.has(t.kind)) &&
           (!taskColorFilters.size || taskColorFilters.has(t.color || "none")) &&
-          [t.title, t.description, t.module, t.group, ...t.branches]
+          [t.title, t.description, t.module, t.group, ...t.branches, ...t.pullRequests]
             .join(" ")
             .toLowerCase()
             .includes(query),
@@ -662,37 +787,56 @@ function drawBoard() {
     })
     .join("");
   const stackDragType = "application/x-worklog-task-stack";
-  document.querySelectorAll(".task-stack").forEach((stack) => {
+  const taskDragType = "application/x-worklog-task";
+  let highlight;
+  function clearHighlight() {
+    if (highlight) delete highlight.dataset.dropPosition;
+    highlight = null;
+  }
+
+  const board = $("#board");
+  board.ondragend = clearHighlight;
+  board.ondragleave = (event) => {
+    if (!board.contains(event.relatedTarget)) clearHighlight();
+  };
+  board.querySelectorAll(".task-stack").forEach((stack) => {
     const key = stack.dataset.stack;
     stack.ontoggle = () => {
       if (stack.open) collapsedTaskStacks.delete(key);
       else collapsedTaskStacks.add(key);
     };
-    stack.querySelector(".task-stack-header").ondragstart = (e) => {
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData(stackDragType, key);
+    stack.querySelector(".task-stack-header").ondragstart = (event) => {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData(stackDragType, key);
     };
   });
-  document.querySelectorAll(".task[draggable]").forEach((el) => {
-    el.ondragstart = (e) => e.dataTransfer.setData("text/plain", el.dataset.task);
+  board.querySelectorAll(".task[draggable]").forEach((card) => {
+    card.ondragstart = (event) => {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData(taskDragType, card.dataset.task);
+    };
   });
-  document.querySelectorAll(".lane").forEach((el) => {
-    el.ondragover = (e) => e.preventDefault();
-    el.ondrop = async (e) => {
-      e.preventDefault();
-      const status = el.dataset.status;
-      const stackKey = e.dataTransfer.getData(stackDragType);
-      const taskId = e.dataTransfer.getData("text/plain");
-      const moving = data.tasks.filter((task) =>
-        task.status !== status &&
-        (stackKey
-          ? task.group && JSON.stringify([task.status, task.group.toLowerCase()]) === stackKey
-          : task.id === taskId),
-      );
+  board.querySelectorAll(".lane").forEach((lane) => {
+    lane.ondragover = (event) => {
+      const movingStack = event.dataTransfer.types.includes(stackDragType);
+      if (!movingStack && !event.dataTransfer.types.includes(taskDragType)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      const target = boardDropTarget(event, lane, movingStack);
+      clearHighlight();
+      highlight = target.element;
+      highlight.dataset.dropPosition = target.position;
+    };
+    lane.ondrop = async (event) => {
+      clearHighlight();
+      const stackKey = event.dataTransfer.getData(stackDragType);
+      const taskId = event.dataTransfer.getData(taskDragType);
+      if (!stackKey && !taskId) return;
+      event.preventDefault();
+      const target = boardDropTarget(event, lane, Boolean(stackKey));
+      const moving = stackKey ? tasksInStack(stackKey) : data.tasks.filter((task) => task.id === taskId);
       if (!moving.length) return;
-      await persistChange(() => {
-        for (const task of moving) task.status = status;
-      });
+      await persistChange(() => moveBoardTasks(data.tasks, moving, lane.dataset.status, target, Boolean(stackKey)));
     };
   });
 }
@@ -1076,6 +1220,7 @@ function modal(kind, id) {
         obj.description,
         [],
         true,
+        "long",
       ),
     ];
 
@@ -1174,19 +1319,12 @@ function modal(kind, id) {
             ? [[obj.requestedBy, "Unavailable person"]]
             : []),
         ])}
-        ${field("Work start", "datetime", "datetime-local", obj.datetime || now(), [], false, "required")}
+        ${field("Work start", "datetime", "datetime-local", obj.datetime ?? now())}
         ${field("Work end", "workEnd", "datetime-local", obj.workEnd)}
       </fieldset>`,
       `<div class="field wide"><span>Branches</span><div id="branchList" class="branch-list"></div><button type="button" class="btn" id="addBranch">+ Add branch</button></div>`,
-      field(
-        "Description",
-        "description",
-        "textarea",
-        obj.description,
-        [],
-        true,
-        "long",
-      ),
+      taskDescriptionFields(obj.description),
+      `<div class="field wide"><span>PRs</span><div id="pullRequestList" class="branch-list"></div><button type="button" class="btn" id="addPullRequest">+ Add PR</button></div>`,
     ];
 
   if (kind === "activity")
@@ -1273,15 +1411,44 @@ function modal(kind, id) {
     };
     update();
 
-    const addBranch = (v) => {
-      let row = document.createElement("div");
-      row.className = "branch-row";
-      row.innerHTML = `<input class="mono" placeholder="feat/orders-create" value="${esc(v)}"><button type="button" class="btn">Remove</button>`;
-      row.querySelector("button").onclick = () => row.remove();
-      $("#branchList").append(row);
+    const setupLinkList = (list, button, values, label, placeholder, type = "text") => {
+      const add = (value) => {
+        const row = document.createElement("div");
+        row.className = "branch-row";
+        row.innerHTML = `<input class="mono" type="${type}" aria-label="${label}" placeholder="${placeholder}" value="${esc(value)}"><button type="button" class="btn">Remove</button>`;
+        const input = row.querySelector("input");
+        const remove = row.querySelector("button");
+        remove.onclick = () => row.remove();
+        if (type === "url") {
+          const link = document.createElement("a");
+          link.className = "btn";
+          link.textContent = "Abrir PR ↗";
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          const updateLink = () => {
+            const url = input.value.trim();
+            const pr = pullRequestLabel(url);
+            link.hidden = !pr;
+            if (pr) {
+              link.href = url;
+              link.setAttribute("aria-label", `Abrir ${pr} em nova aba`);
+            } else {
+              link.removeAttribute("href");
+            }
+          };
+          row.insertBefore(link, remove);
+          input.addEventListener("input", updateLink);
+          updateLink();
+        }
+        $(list).append(row);
+        return input;
+      };
+      (values || []).forEach(add);
+      $(button).onclick = () => add("").focus();
     };
-    (obj.branches || []).forEach(addBranch);
-    $("#addBranch").onclick = () => addBranch("");
+    setupLinkList("#branchList", "#addBranch", obj.branches, "Branch", "feat/orders-create");
+    setupLinkList("#pullRequestList", "#addPullRequest", obj.pullRequests, "PR URL",
+      "https://github.com/org/repo/pull/123", "url");
   }
 
   if (kind === "activity") {
@@ -1320,14 +1487,28 @@ function modal(kind, id) {
           .map((x) => x.trim())
           .filter(Boolean);
       if (kind === "task") {
-        if (v.workEnd && v.workEnd < v.datetime) {
+        if (v.workEnd && (!v.datetime || v.workEnd < v.datetime)) {
           toast("Work end must be on or after work start.", "error");
           return;
         }
+        v.description = taskDescriptionSections.map((section, index) => {
+          const key = `descriptionSection${index}`;
+          const value = v[key].trim();
+          delete v[key];
+          return `**${section}:**\n${value}`;
+        }).join("\n\n");
         v.group = v.group.trim();
+        v.groupColor = taskGroupColor(v.group) || "";
         v.branches = [...document.querySelectorAll("#branchList input")]
           .map((i) => i.value.trim())
           .filter(Boolean);
+        v.pullRequests = [...new Set([...document.querySelectorAll("#pullRequestList input")]
+          .map((input) => input.value.trim())
+          .filter(Boolean))];
+        if (!v.pullRequests.every(pullRequestLabel)) {
+          toast("Use a GitHub pull request URL, such as https://github.com/org/repo/pull/123.", "error");
+          return;
+        }
       }
       if ((kind === "activity" || kind === "meeting") && v.end < v.start) {
         toast("End must be after start.", "error");
@@ -1533,6 +1714,23 @@ $("#main").onclick = async (e) => {
 
   const colorButton = e.target.closest("[data-task-color]");
   if (colorButton) {
+    const group = colorButton.closest(".task-stack-colors")?.closest("[data-stack]");
+    if (group) {
+      const tasks = tasksInStack(group.dataset.stack);
+      const name = tasks[0]?.group;
+      const color = colorButton.dataset.taskColor;
+      if (name && Object.hasOwn(taskColors, color)) {
+        const remove = taskGroupColor(name) === color;
+        await persistChange(() => {
+          for (const task of data.tasks) {
+            if (task.group?.toLowerCase() !== name.toLowerCase()) continue;
+            if (remove) delete task.groupColor;
+            else task.groupColor = color;
+          }
+        });
+      }
+      return;
+    }
     const taskId = colorButton.closest("[data-task]").dataset.task;
     const task = data.tasks.find((item) => item.id === taskId);
     const color = colorButton.dataset.taskColor;
