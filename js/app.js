@@ -527,7 +527,12 @@ function timeline() {
   ].sort((a, b) => a.start.localeCompare(b.start));
 
   return items.length
-    ? `<div class="list">${items.map((x) => `<div class="item card"><div class="itemtop"><strong>${x.start.length > 10 ? esc(x.start.slice(11)) + " · " : ""}${esc(x.title)}</strong><span class="tag">${x.type}</span></div><div class="description clamp">${esc(x.description)}</div><div class="muted">${esc(projectName(x.project))}</div></div>`).join("")}</div>`
+    ? `<div class="list">${items.map((x) => {
+      const description = x.type === "Task"
+        ? taskDescriptionHtml(x)
+        : esc(String(x.description || "").trim());
+      return `<div class="item card"><div class="itemtop"><strong>${x.start.length > 10 ? esc(x.start.slice(11)) + " · " : ""}${esc(x.title)}</strong><span class="tag">${x.type}</span></div>${description ? `<div class="description clamp">${description}</div>` : ""}<div class="muted">${esc(projectName(x.project))}</div></div>`;
+    }).join("")}</div>`
     : '<div class="empty">No entries</div>';
 }
 
@@ -1163,7 +1168,7 @@ function git() {
         <legend>Branch</legend>
         <div class="formgrid">
           ${field("Prefix", "gitPrefix", "select", "feat",
-        Object.entries({ ...commitLabels, hotfix: "Urgent fix" }).map(([value, label]) => [value, `${value} · ${label}`]))}
+        Object.entries({ ...commitLabels, hotfix: "Correção urgente" }).map(([value, label]) => [value, `${value} - ${label}`]))}
           ${field("Name", "gitSlug", "text", "")}
         </div>
         <p class="note">prefix/scope-name</p>
@@ -1177,7 +1182,7 @@ function git() {
         <legend>Conventional Commit</legend>
         <div class="formgrid">
           ${field("Type", "gitType", "select", "feat",
-          [...new Set(Object.values(cc))].map((value) => [value, `${value} · ${commitLabels[value]}`]))}
+          [...new Set(Object.values(cc))].map((value) => [value, `${value} - ${commitLabels[value]}`]))}
           ${field("Description", "gitDescription", "text", "")}
         </div>
         <div id="gitCommit" class="codebox mono"></div>
@@ -1191,15 +1196,15 @@ function git() {
 }
 
 const commitLabels = {
-  feat: "Feature",
-  fix: "Bug fix",
-  refactor: "Refactoring",
-  chore: "Maintenance",
-  docs: "Documentation",
-  test: "Tests",
+  feat: "Funcionalidade",
+  fix: "Correção",
+  refactor: "Refatoração",
+  chore: "Manutenção",
+  docs: "Documentação",
+  test: "Testes",
   perf: "Performance",
-  build: "Build",
-  ci: "Continuous integration",
+  build: "Compilação",
+  ci: "Integração contínua",
 };
 
 const slug = (s) =>
@@ -1217,7 +1222,9 @@ function gitAutofill() {
   $("#gitType").value = type;
   $("#gitPrefix").value = prefix;
   $("#gitScope").value = task ? slug(task.module || project(task.project)?.code || "general") : "";
-  $("#gitSlug").value = slug(task?.title);
+  const now = new Date();
+  const datePrefix = `${String(now.getDate()).padStart(2, "0")}${String(now.getMonth() + 1).padStart(2, "0")}${now.getFullYear()}-`;
+  $("#gitSlug").value = `${datePrefix}${slug(task?.title)}`;
   $("#gitDescription").value = task?.title.trim() || "";
   gitPreview();
 }
