@@ -144,6 +144,11 @@ function normalize(raw) {
   for (const t of d.tasks) {
     t.datetime = t.datetime ?? (t.date ? t.date + "T09:00" : now());
     t.description = t.description ?? t.notes ?? "";
+    t.descriptionFree = t.descriptionFree || "";
+    t.controlItems = Array.isArray(t.controlItems)
+      ? t.controlItems.filter((item) => item && typeof item.text === "string")
+          .map((item) => ({ text: item.text, checked: Boolean(item.checked) }))
+      : [];
     t.kind = t.kind || "Chore";
     t.module = t.module || "";
     if (typeof t.group === "string") t.group = t.group.trim();
@@ -617,29 +622,66 @@ function pullRequestLabel(url) {
 
 const taskDescriptionSections = ["Problema", "Cenário", "Esperado", "Solução"];
 
-function taskDescriptionFields(description = "") {
+function taskDescriptionFields(description = "", freeText = "") {
   const sections = description.split(/^\*\*(Problema|Cenário|Esperado|Solução):\*\*\s*$/m);
   const values = { Problema: sections[0].trim() };
   for (let i = 1; i < sections.length; i += 2) {
     values[sections[i]] = sections[i + 1].trim();
   }
-  return `<fieldset class="field wide"><legend>Description</legend>
-    ${taskDescriptionSections.map((section, index) => `<label class="field">
-      <strong>${section}:</strong>
-      <textarea name="descriptionSection${index}" rows="2">${esc(values[section] || "")}</textarea>
-    </label>`).join("")}
+  return `<fieldset class="field wide task-description"><legend>Description</legend>
+    <div class="task-description-tabs" role="tablist" aria-label="Description format">
+      <button type="button" class="btn active" role="tab" aria-selected="true" aria-controls="taskDescriptionFreePanel" data-description-tab="free">Free text</button>
+      <button type="button" class="btn" role="tab" aria-selected="false" aria-controls="taskDescriptionFieldsPanel" data-description-tab="fields">Structured fields</button>
+    </div>
+    <div id="taskDescriptionFreePanel" class="task-description-panel" role="tabpanel">
+      <label class="field"><span>Notes</span><textarea name="descriptionFree" rows="4" placeholder="Add any context without using the fixed fields">${esc(freeText)}</textarea></label>
+    </div>
+    <div id="taskDescriptionFieldsPanel" class="task-description-panel" role="tabpanel" hidden>
+      ${taskDescriptionSections.map((section, index) => `<label class="field">
+        <strong>${section}:</strong>
+        <textarea name="descriptionSection${index}" rows="2">${esc(values[section] || "")}</textarea>
+      </label>`).join("")}
+    </div>
   </fieldset>`;
+}
+
+function taskControlItems(items = []) {
+  return `<fieldset class="field wide task-control-items"><legend>Control items <span class="muted">(optional, for guidance only)</span></legend>
+    <div id="taskControlItemList" class="task-control-list">${items.map((item) => `<div class="task-control-row">
+      <input type="checkbox" name="controlItemChecked" aria-label="Mark control item as checked"${item.checked ? " checked" : ""}>
+      <input type="text" name="controlItemText" aria-label="Control item" placeholder="Add an optional reminder" value="${esc(item.text)}">
+      <button type="button" class="btn" data-remove-control-item>Remove</button>
+    </div>`).join("")}</div>
+    <button type="button" class="btn" id="addControlItem">+ Add control item</button>
+  </fieldset>`;
+}
+
+function taskDescriptionHtml(task) {
+  const freeText = String(task.descriptionFree || "").trim();
+  if (freeText) return esc(freeText);
+
+  const description = String(task.description || "").trim();
+  if (!description) return "";
+
+  const sections = description.split(/^\*\*(Problema|Cenário|Esperado|Solução):\*\*\s*$/m);
+  if (sections.length === 1) return esc(description);
+
+  const filledSections = [];
+  if (sections[0].trim()) filledSections.push(esc(sections[0].trim()));
+  for (let i = 1; i < sections.length; i += 2) {
+    const value = sections[i + 1].trim();
+    if (value) filledSections.push(`<strong>${esc(sections[i])}:</strong>\n${esc(value)}`);
+  }
+  return filledSections.join("\n\n");
 }
 
 function taskCard(task, stacked = false) {
   const title = esc(task.module ? `${task.module} · ${task.title}` : task.title);
   const edit = `<button class="btn" data-edit="task:${esc(task.id)}" aria-label="Edit ${esc(task.title)}">Edit</button>`;
   const tags = `<div>${kindTag(task.kind)}<span class="tag">${esc(project(task.project)?.code)}</span></div>`;
-  const description = esc(task.description).replace(
-    /^\*\*(Problema|Cenário|Esperado|Solução):\*\*$/gm,
-    "<strong>$1:</strong>",
-  );
-  const metadata = `<div class="description clamp">${description}</div>
+  const description = taskDescriptionHtml(task);
+  const metadata = `${description ? `<div class="description clamp">${description}</div>` : ""}
+    ${task.controlItems.length ? `<div class="task-card-controls" aria-label="Guidance checklist">${task.controlItems.map((item, index) => `<label><input type="checkbox" data-task-control="${index}" aria-label="Mark ${esc(item.text)} as checked"${item.checked ? " checked" : ""}> <span>${esc(item.text)}</span></label>`).join("")}</div>` : ""}
     <div class="muted">${esc(task.datetime.replace("T", " "))}</div>
     <div>${task.branches.map((branch) => `<span class="tag mono">${esc(branch)}</span>`).join("")}</div>`;
   const pullRequests = task.pullRequests.length ? `<div class="task-pr-links">${task.pullRequests.map((url) =>
@@ -777,7 +819,7 @@ function drawBoard() {
           (!taskProjects.size || taskProjects.has(t.project)) &&
           (!taskKinds.size || taskKinds.has(t.kind)) &&
           (!taskColorFilters.size || taskColorFilters.has(t.color || "none")) &&
-          [t.title, t.description, t.module, t.group, ...t.branches, ...t.pullRequests]
+          [t.title, t.descriptionFree, t.description, t.module, t.group, ...t.controlItems.map((item) => item.text), ...t.branches, ...t.pullRequests]
             .join(" ")
             .toLowerCase()
             .includes(query),
@@ -1323,7 +1365,8 @@ function modal(kind, id) {
         ${field("Work end", "workEnd", "datetime-local", obj.workEnd)}
       </fieldset>`,
       `<div class="field wide"><span>Branches</span><div id="branchList" class="branch-list"></div><button type="button" class="btn" id="addBranch">+ Add branch</button></div>`,
-      taskDescriptionFields(obj.description),
+      taskControlItems(obj.controlItems),
+      taskDescriptionFields(obj.description, obj.descriptionFree),
       `<div class="field wide"><span>PRs</span><div id="pullRequestList" class="branch-list"></div><button type="button" class="btn" id="addPullRequest">+ Add PR</button></div>`,
     ];
 
@@ -1386,6 +1429,20 @@ function modal(kind, id) {
   $("#modalTitle").textContent =
     (id ? "Edit " : "New ") + kind[0].toUpperCase() + kind.slice(1);
   $("#modal").classList.toggle("task-dialog", kind === "task");
+  const removeTaskButton = $("#removeTask");
+  removeTaskButton.hidden = kind !== "task" || !id;
+  removeTaskButton.onclick = async () => {
+    if (kind !== "task" || !id) return;
+    const task = data.tasks.find((item) => item.id === id);
+    if (!task) return;
+    if (!window.confirm(`Remove task “${task.title}”? This cannot be undone.`)) return;
+    const saved = await persistChange(() => {
+      data.tasks = data.tasks.filter((item) => item.id !== id);
+    });
+    if (!saved) return;
+    $("#modal").close();
+    toast("Task removed.");
+  };
   $("#modalFields").classList.toggle("edit-task-fields", kind === "task" && Boolean(id));
   $("#modalFields").innerHTML = f.join("");
   $("#modal").showModal();
@@ -1449,6 +1506,35 @@ function modal(kind, id) {
     setupLinkList("#branchList", "#addBranch", obj.branches, "Branch", "feat/orders-create");
     setupLinkList("#pullRequestList", "#addPullRequest", obj.pullRequests, "PR URL",
       "https://github.com/org/repo/pull/123", "url");
+
+    const descriptionTabs = [...document.querySelectorAll("[data-description-tab]")];
+    descriptionTabs.forEach((tab) => {
+      tab.onclick = () => {
+        const free = tab.dataset.descriptionTab === "free";
+        $("#taskDescriptionFreePanel").hidden = !free;
+        $("#taskDescriptionFieldsPanel").hidden = free;
+        descriptionTabs.forEach((item) => {
+          const active = item === tab;
+          item.classList.toggle("active", active);
+          item.setAttribute("aria-selected", String(active));
+        });
+      };
+    });
+
+    const addControlItem = (item = { text: "", checked: false }) => {
+      const row = document.createElement("div");
+      row.className = "task-control-row";
+      row.innerHTML = `<input type="checkbox" aria-label="Mark control item as checked"${item.checked ? " checked" : ""}>
+        <input type="text" aria-label="Control item" placeholder="Add an optional reminder" value="${esc(item.text)}">
+        <button type="button" class="btn" data-remove-control-item>Remove</button>`;
+      row.querySelector("[data-remove-control-item]").onclick = () => row.remove();
+      $("#taskControlItemList").append(row);
+      return row;
+    };
+    [...$("#taskControlItemList").querySelectorAll("[data-remove-control-item]")].forEach((button) => {
+      button.onclick = () => button.closest(".task-control-row").remove();
+    });
+    $("#addControlItem").onclick = () => addControlItem().querySelector('input[type="text"]').focus();
   }
 
   if (kind === "activity") {
@@ -1497,6 +1583,13 @@ function modal(kind, id) {
           delete v[key];
           return `**${section}:**\n${value}`;
         }).join("\n\n");
+        v.descriptionFree = String(v.descriptionFree || "").trim();
+        v.controlItems = [...document.querySelectorAll("#taskControlItemList .task-control-row")]
+          .map((row) => ({
+            text: row.querySelector('input[type="text"]').value.trim(),
+            checked: row.querySelector('input[type="checkbox"]').checked,
+          }))
+          .filter((item) => item.text);
         v.group = v.group.trim();
         v.groupColor = taskGroupColor(v.group) || "";
         v.branches = [...document.querySelectorAll("#branchList input")]
@@ -1685,6 +1778,17 @@ $("#nav").onclick = (e) => {
     tab = b.dataset.tab;
     render();
   }
+};
+
+$("#main").onchange = async (event) => {
+  const checkbox = event.target.closest("[data-task-control]");
+  if (!checkbox) return;
+  const task = data.tasks.find((item) => item.id === checkbox.closest("[data-task]")?.dataset.task);
+  const item = task?.controlItems[Number(checkbox.dataset.taskControl)];
+  if (!item) return;
+  const checked = checkbox.checked;
+  const saved = await persistChange(() => { item.checked = checked; });
+  if (!saved) checkbox.checked = !checked;
 };
 
 $("#main").onclick = async (e) => {
