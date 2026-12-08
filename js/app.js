@@ -241,6 +241,7 @@ let tab = "overview",
   subMeetings = "meetings",
   month = new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   selected = today(),
+  taskMonths = new Set([today().slice(0, 7)]),
   taskProjects = new Set(),
   taskKinds = new Set(),
   taskColorFilters = new Set(),
@@ -553,6 +554,19 @@ function projects() {
       : `<div class="card tablewrap"><table class="datatable"><thead><tr><th>Code</th><th>Project</th><th>Client</th><th>Modules</th><th>Tasks</th><th></th></tr></thead><tbody>${data.projects.map((p) => `<tr><td><span class="tag">${esc(p.code)}</span></td><td><strong>${esc(p.name)}</strong><div class="muted">${esc(p.description)}</div></td><td>${esc(clientName(p.clientId))}</td><td>${p.modules.map((m) => `<span class="tag">${esc(m)}</span>`).join("")}</td><td>${data.tasks.filter((t) => t.project === p.id).length}</td><td><button class="btn" data-edit="project:${p.id}">Edit</button></td></tr>`).join("")}</tbody></table></div>`);
 }
 
+function taskMonthOptions() {
+  const months = new Set([today().slice(0, 7)]);
+  for (const task of data.tasks) {
+    const month = String(task.datetime || '').slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(month)) months.add(month);
+  }
+  return [...months].sort((a, b) => b.localeCompare(a)).map((value) => {
+    const [year, month] = value.split('-').map(Number);
+    const label = new Date(year, month - 1, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+    return [value, label.charAt(0).toUpperCase() + label.slice(1)];
+  });
+}
+
 function taskMultiSelect(id, label, options, selected) {
   return `<details class="task-multiselect" name="task-filters" id="${id}">
     <summary><span>${label}</span><span data-filter-count class="tag"${selected.size ? "" : " hidden"}>${selected.size}</span></summary>
@@ -568,6 +582,7 @@ function taskMultiSelect(id, label, options, selected) {
 
 function tasks() {
   const filters = [
+    ["taskMonthFilter", "Months", taskMonthOptions(), taskMonths],
     ["taskProject", "Projects", projectOptions(), taskProjects],
     ["taskKind", "Types", kinds.map((kind) => [kind, kind]), taskKinds],
     ["taskColorFilter", "Colors", [...Object.entries(taskColors), ["none", "No color"]], taskColorFilters],
@@ -821,6 +836,7 @@ function drawBoard() {
       const rows = data.tasks.filter(
         (t) =>
           t.status === s &&
+          (!taskMonths.size || taskMonths.has(String(t.datetime || "").slice(0, 7))) &&
           (!taskProjects.size || taskProjects.has(t.project)) &&
           (!taskKinds.size || taskKinds.has(t.kind)) &&
           (!taskColorFilters.size || taskColorFilters.has(t.color || "none")) &&
