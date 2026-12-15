@@ -729,8 +729,26 @@ select:focus-visible {
   box-shadow: 3px 3px 0 var(--surface), 4px 4px 0 var(--border);
 }
 
+.task-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.task-badges time {
+  background: #0047cc;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.task-stack-header .task-badges {
+  flex-basis: 100%;
+}
+
 .task-stack-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: start;
   gap: 6px;
   padding: 5px 7px;

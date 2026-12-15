@@ -116,6 +116,7 @@ const sample = {
   projects: [],
   people: [],
   tasks: [],
+  archivedTasks: [],
   attendance: [],
   activity: [],
   meetings: [],
@@ -256,7 +257,7 @@ const project = (id) => data.projects.find((p) => p.id === id),
   client = (id) => data.clients.find((c) => c.id === id),
   projectName = (id) => project(id)?.name || "—",
   clientName = (id) => client(id)?.name || "—",
-  taskName = (id) => data.tasks.find((t) => t.id === id)?.title || "—",
+  taskName = (id) => data.tasks.find((t) => t.id === id)?.title || data.archivedTasks.find((t) => t.id === id)?.title || "—",
   attendance = (d) => data.attendance.find((a) => a.date === d),
   attMins = (a) =>
     a?.start && a?.end
@@ -291,8 +292,8 @@ const project = (id) => data.projects.find((p) => p.id === id),
 function render() {
   document
     .querySelectorAll("#nav button")
-    .forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
-  ({ overview, projects, tasks, git, activity, meetings, reports, docs })[
+    .forEach((b) => b.classList.toggle("active", b.dataset.tab === (tab === "archive" ? "tasks" : tab)));
+  ({ overview, projects, tasks, archive, git, activity, meetings, reports, docs })[
     tab
   ]();
 }
@@ -580,6 +581,36 @@ function taskMultiSelect(id, label, options, selected) {
   </details>`;
 }
 
+function archive() {
+  const rows = data.archivedTasks.map((task) => `
+    <article class="card item" data-archived-id="${esc(task.id)}">
+      <div class="itemtop">
+        <div><strong>${esc(task.title)}</strong>
+          <div class="muted">${esc(projectName(task.project))} · ${esc(task.status)} · ${esc(task.group)}</div>
+        </div>
+        <div class="actions">${btn("Restore", "restoreTask")}${btn("Delete permanently", "purgeTask")}</div>
+      </div>
+    </article>`);
+  $("#main").innerHTML = heading("Archived tasks", btn("Back to tasks", "backToTasks")) +
+    (rows.length ? `<div class="list">${rows.join("")}</div>` : '<p class="muted">No archived tasks.</p>');
+}
+
+async function changeTaskState(id, action) {
+  const archiving = action === "archiveTask";
+  const deleting = action === "purgeTask";
+  const source = archiving ? data.tasks : data.archivedTasks;
+  const index = source.findIndex((task) => task.id === id);
+  if (index < 0) return false;
+  const task = source[index];
+  if (archiving && !window.confirm(`Archive “${task.title}”? You can restore it from Archived tasks.`)) return false;
+  if (deleting && !window.confirm(`Permanently delete “${task.title}”? This cannot be undone.`)) return false;
+  return persistChange(() => {
+    source.splice(index, 1);
+    if (archiving) data.archivedTasks.unshift(task);
+    else if (!deleting) data.tasks.push(task);
+  }, archiving ? "Task archived." : deleting ? "Task permanently deleted." : "Task restored.");
+}
+
 function tasks() {
   const filters = [
     ["taskMonthFilter", "Months", taskMonthOptions(), taskMonths],
@@ -588,7 +619,7 @@ function tasks() {
     ["taskColorFilter", "Colors", [...Object.entries(taskColors), ["none", "No color"]], taskColorFilters],
   ];
   $("#main").innerHTML =
-    heading("Tasks", btn("+ Task", "newTask", true)) +
+    heading("Tasks", btn(`Archived (${data.archivedTasks.length})`, "showArchive") + btn("+ Task", "newTask", true)) +
     `<div class="filters task-filters">
       <input id="taskSearch" aria-label="Search tasks" placeholder="Search tasks" value="${esc(taskQuery)}">
       ${filters.map((filter) => taskMultiSelect(...filter)).join("")}
@@ -695,14 +726,30 @@ function taskDescriptionHtml(task) {
   return filledSections.join("\n\n");
 }
 
+function taskBadges(tasks) {
+  const kinds = new Set(), projects = new Set(), dates = new Set();
+  for (const task of tasks) {
+    if (task.kind) kinds.add(task.kind);
+    const code = project(task.project)?.code;
+    if (code) projects.add(code);
+    const date = (task.datetime || task.requestDate || "").slice(0, 10);
+    if (date) dates.add(date);
+  }
+  const dateTags = [...dates].sort().map((date) => {
+    const [, month, day] = date.split("-");
+    return `<time class="tag" datetime="${esc(date)}" title="${esc(date)}">${esc(day)}/${esc(month)}</time>`;
+  });
+  return `<span class="task-badges">${[...kinds].map(kindTag).join("")}${[...projects].map((code) => `<span class="tag">${esc(code)}</span>`).join("")}${dateTags.join("")}</span>`;
+}
+
 function taskCard(task, stacked = false) {
   const title = esc(task.module ? `${task.module} · ${task.title}` : task.title);
   const edit = `<button class="btn" data-edit="task:${esc(task.id)}" aria-label="Edit ${esc(task.title)}">Edit</button>`;
-  const tags = `<div>${kindTag(task.kind)}<span class="tag">${esc(project(task.project)?.code)}</span></div>`;
+  const tags = taskBadges([task]);
   const description = taskDescriptionHtml(task);
   const metadata = `${description ? `<div class="description clamp">${description}</div>` : ""}
     ${task.controlItems.length ? `<div class="task-card-controls" aria-label="Guidance checklist">${task.controlItems.map((item, index) => `<label><input type="checkbox" data-task-control="${index}" aria-label="Mark ${esc(item.text)} as checked"${item.checked ? " checked" : ""}> <span>${esc(item.text)}</span></label>`).join("")}</div>` : ""}
-    <div class="muted">${esc(task.datetime.replace("T", " "))}</div>
+    <div class="muted">${esc(task.datetime.replace("T", " ") || "No start date")}</div>
     <div>${task.branches.map((branch) => `<span class="tag mono">${esc(branch)}</span>`).join("")}</div>`;
   const pullRequests = task.pullRequests.length ? `<div class="task-pr-links">${task.pullRequests.map((url) =>
     `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(pullRequestLabel(url))}</a>`
@@ -738,7 +785,7 @@ function taskStacks(tasks, status) {
     const stackKey = JSON.stringify([status, name.toLowerCase()]);
     const color = taskGroupColor(name);
     return `<details class="task-stack" data-stack="${esc(stackKey)}" data-color="${esc(color || "")}"${collapsedTaskStacks.has(stackKey) ? "" : " open"}>
-        <summary class="task-stack-header" draggable="true"><strong>${esc(name)}</strong><span class="tag">${tasks.length}</span></summary>
+        <summary class="task-stack-header" draggable="true"><strong>${esc(name)}</strong><span class="tag">${tasks.length}</span>${taskBadges(tasks)}</summary>
         <div class="task-stack-colors" aria-label="Group color">${taskColorButtons(color, true)}</div>
         ${tasks.map((task) => taskCard(task, true)).join("")}
       </details>`;
@@ -836,7 +883,7 @@ function drawBoard() {
       const rows = data.tasks.filter(
         (t) =>
           t.status === s &&
-          (!taskMonths.size || taskMonths.has(String(t.datetime || "").slice(0, 7))) &&
+          (!t.datetime || !taskMonths.size || taskMonths.has(String(t.datetime || "").slice(0, 7))) &&
           (!taskProjects.size || taskProjects.has(t.project)) &&
           (!taskKinds.size || taskKinds.has(t.kind)) &&
           (!taskColorFilters.size || taskColorFilters.has(t.color || "none")) &&
@@ -1456,15 +1503,7 @@ function modal(kind, id) {
   removeTaskButton.hidden = kind !== "task" || !id;
   removeTaskButton.onclick = async () => {
     if (kind !== "task" || !id) return;
-    const task = data.tasks.find((item) => item.id === id);
-    if (!task) return;
-    if (!window.confirm(`Remove task “${task.title}”? This cannot be undone.`)) return;
-    const saved = await persistChange(() => {
-      data.tasks = data.tasks.filter((item) => item.id !== id);
-    });
-    if (!saved) return;
-    $("#modal").close();
-    toast("Task removed.");
+    if (await changeTaskState(id, "archiveTask")) $("#modal").close();
   };
   $("#modalFields").classList.toggle("edit-task-fields", kind === "task" && Boolean(id));
   $("#modalFields").innerHTML = f.join("");
@@ -1882,6 +1921,15 @@ $("#main").onclick = async (e) => {
 
   if (!action) return;
   switch (action) {
+    case "showArchive":
+    case "backToTasks":
+      tab = action === "showArchive" ? "archive" : "tasks";
+      render();
+      break;
+    case "restoreTask":
+    case "purgeTask":
+      await changeTaskState(e.target.closest("[data-archived-id]").dataset.archivedId, action);
+      break;
     case "prevMonth":
       month.setMonth(month.getMonth() - 1);
       render();
